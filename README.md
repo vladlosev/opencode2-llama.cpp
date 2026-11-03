@@ -10,10 +10,10 @@ OpenCode V2 plugin for enhanced llama.cpp support with auto-detection, dynamic m
 - **Dynamic Model Discovery**: Queries llama.cpp's `/v1/models` endpoint and registers discovered models into the OpenCode provider registry (V2 API)
 - **Enriched Model Metadata**:
   - Human-readable display names, preferring the name provided by the API (e.g., "Qwen3 30B A3B" instead of "qwen/qwen3-30b-a3b")
-  - Context limit from `context_length` / `context_window`
+  - Context limit from `context_length` / `context_window`, or `meta.n_ctx` for Basalt models
   - Output limit from llama-swap metadata when available
-  - Release date from the model's `created` field
-  - Tool support detection (`function_calling` / `tools` parameter)
+  - Release date from the model's `created` field, normalized to milliseconds
+  - Tool support detection (`function_calling` / `tools` parameter), with Basalt `/props` as a fallback
   - Input/output modalities, with embedding models classified accordingly
 - **Organization Owner Extraction**: Extracts and sets the `organizationOwner` field from model IDs
 - **Model Validation**: A session context hook verifies that the selected model is actually loaded on the server (with retry/backoff) and adds a system warning to the prompt if it is not
@@ -97,6 +97,20 @@ Once you've configured a llama.cpp provider yourself, removing or disabling it
 also removes its discovered models; the plugin won't automatically add a
 replacement. Removing `"canonical": "llama.cpp"` from a provider with a custom
 ID tells the plugin to stop discovering and checking models for that provider.
+
+### Basalt
+
+Models whose `/v1/models` entry reports `owned_by: "basalt"` are enriched with
+Basalt-specific metadata:
+
+- Context limit falls back to per-model `meta.n_ctx` (for example, 400000)
+- Tool support falls back to the model's `/props` `chat_template_caps.supports_tool_calls`
+- Input modalities use `architecture.input_modalities`, or the `/props` vision/video flags when architecture is absent
+- Output modalities use `architecture.output_modalities`, falling back to `["text"]`
+- Per-model `/props` requests are only made when the generic tool fields or architecture modalities are missing; failures fall back to OpenCode defaults
+- Loaded and unloaded presets both stay visible and enabled, so auto-loadable models can be selected
+
+Basalt detection uses only `owned_by`; other fields are not used as detection signals.
 
 ### Manual Configuration
 

@@ -6,7 +6,21 @@ import {join} from 'path'
 import stripJsonComments from 'strip-json-comments'
 import {modelStatusCache} from '../cache'
 import {categorizeModel, extractModelOwner, formatModelName} from '../utils'
-import {autoDetectLlamaCpp, checkLlamaCppHealth, discoverLlamaCppModels, normalizeBaseURL} from '../utils/llama-cpp-api'
+import {
+    discoverLlamaCppModels,
+    autoDetectLlamaCpp,
+    checkLlamaCppHealth,
+    normalizeBaseURL
+} from '../utils/llama-cpp-api'
+import {
+    isBasaltModel,
+    releasedMilliseconds,
+    resolveBasaltInputModalities,
+    resolveBasaltOutputModalities,
+    resolveContextLimit,
+    resolveOutputLimit,
+    resolveToolsCapability
+} from '../utils/model-metadata'
 import type {LlamaCppModel} from '../types'
 import {log} from '../utils/log'
 import {isLlamaCppProvider} from './provider-options'
@@ -218,16 +232,21 @@ async function detectAndRegister(ctx: PluginContext, state: DiscoveryState): Pro
 }
 
 function applyModelInfo(model: LlamaCppModel, modelInfo: any, formatModelNames: boolean) {
+    const props = model.props
     if (formatModelNames) {
         modelInfo.name = formatModelName(model)
     }
 
-    const owner = extractModelOwner(model.id)
-    if (owner) {
-        modelInfo.organizationOwner = owner
+    // `owned_by` describes the serving stack on Basalt, not the model's
+    // organization, so it is not used as an owner for Basalt models.
+    if (!isBasaltModel(model)) {
+        const owner = extractModelOwner(model.id)
+        if (owner) {
+            modelInfo.organizationOwner = owner
+        }
     }
 
-    const contextSize = model.context_length || model.context_window
+    const contextSize = resolveContextLimit(model)
     if (contextSize) {
         modelInfo.limit = {
             ...modelInfo.limit,
@@ -235,7 +254,7 @@ function applyModelInfo(model: LlamaCppModel, modelInfo: any, formatModelNames: 
         }
     }
 
-    const outputSize = model.meta?.llamaswap?.limit?.output
+    const outputSize = resolveOutputLimit(model)
     if (outputSize) {
         modelInfo.limit = {
             ...modelInfo.limit,
@@ -243,24 +262,26 @@ function applyModelInfo(model: LlamaCppModel, modelInfo: any, formatModelNames: 
         }
     }
 
-    if (model.created) {
+    const released = releasedMilliseconds(model.created)
+    if (released !== undefined) {
         modelInfo.time = {
             ...modelInfo.time,
-            released: model.created,
+            released,
         }
     }
 
-    const supportsTools = model.capabilities?.function_calling === true
-        || model.supported_parameters?.includes("tools") === true
     modelInfo.capabilities = {
         ...modelInfo.capabilities,
-        tools: supportsTools,
+        tools: resolveToolsCapability(model, props),
     }
 
     const modelType = categorizeModel(model.id)
     if (modelType === 'embedding') {
         modelInfo.capabilities.input = ["text"]
         modelInfo.capabilities.output = ["embedding"]
+    } else if (isBasaltModel(model)) {
+        modelInfo.capabilities.input = resolveBasaltInputModalities(model, props)
+        modelInfo.capabilities.output = resolveBasaltOutputModalities(model)
     } else if (modelType === 'chat') {
         const inputModalities = model.architecture?.input_modalities
         if (inputModalities && inputModalities.length > 0) {

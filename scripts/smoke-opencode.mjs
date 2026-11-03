@@ -32,20 +32,32 @@ function run(args) {
     })
 }
 let unexpectedRequests = 0
-function fixture(id, context) {
+function fixture(id, context, basalt = false) {
     return createServer((request, response) => {
-        if (request.url !== '/v1/models') {
-            unexpectedRequests++
-            response.writeHead(404).end()
+        if (request.url === '/v1/models') {
+            response.setHeader('Content-Type', 'application/json')
+            response.end(JSON.stringify({data: [{
+                id, name: id, created: 1700000000,
+                ...(basalt
+                    ? {owned_by: 'basalt', meta: {n_ctx: context},
+                        architecture: {input_modalities: ['text'], output_modalities: ['text']}}
+                    : {context_length: context, capabilities: {function_calling: true}}),
+            }]}))
             return
         }
-        response.setHeader('Content-Type', 'application/json')
-        response.end(JSON.stringify({data: [{id, name: id, created: 1700000000,
-            context_length: context, capabilities: {function_calling: true}}]}))
+        if (basalt && request.url === `/props?model=${encodeURIComponent(id)}`) {
+            response.setHeader('Content-Type', 'application/json')
+            response.end(JSON.stringify({model_alias: id,
+                chat_template_caps: {supports_tool_calls: true},
+                modalities: {vision: false, video: false}}))
+            return
+        }
+        unexpectedRequests++
+        response.writeHead(404).end()
     })
 }
 const first = fixture('first-model', 32768)
-const second = fixture('second-model', 8192)
+const second = fixture('second-model', 8192, true)
 for (const server of [first, second]) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const firstURL = `http://127.0.0.1:${first.address().port}/v1`
 const secondURL = `http://127.0.0.1:${second.address().port}/v1`

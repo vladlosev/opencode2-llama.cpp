@@ -163,6 +163,96 @@ describe('OpenCode 2.1.2 compatibility', () => {
         expect(context.records().get('llama.cpp')!.models.get('qwen/test')).toMatchObject({
             name: 'Test Qwen', modelID: 'qwen/test', providerID: 'llama.cpp',
             limit: {context: 32768}, capabilities: {tools: true, input: ['text', 'image'], output: ['text']},
+            time: {released: 1700000000000},
+        })
+    })
+
+    it('maps Basalt metadata from /v1/models and per-model /props', async () => {
+        const context = createContext(configured('http://configured:8080/v1'))
+        vi.stubGlobal('fetch', async (url: string) => {
+            requests.push(url)
+            if (url === 'http://configured:8080/v1/models') {
+                return Response.json({data: [
+                    {
+                        id: 'Qwen4-35B-A3B', object: 'model', created: 1796492239, owned_by: 'basalt',
+                        status: {value: 'loaded'}, meta: {n_ctx: 400000},
+                        architecture: {input_modalities: ['text', 'image', 'video'], output_modalities: ['text']},
+                    },
+                    {
+                        id: 'Inkling 2 Mini', object: 'model', created: 1796492239, owned_by: 'basalt',
+                        status: {value: 'unloaded'}, meta: {n_ctx: 262144},
+                        architecture: {input_modalities: ['text'], output_modalities: ['text']},
+                    },
+                ]})
+            }
+            if (url.startsWith('http://configured:8080/v1/props?model=')) {
+                const id = decodeURIComponent(url.slice(url.indexOf('model=') + 'model='.length))
+                return Response.json({
+                    model_alias: id,
+                    chat_template_caps: {supports_tool_calls: true},
+                    modalities: {vision: id.startsWith('Qwen4'), video: id.startsWith('Qwen4')},
+                    models_autoload: true,
+                })
+            }
+            throw new Error(`unexpected request: ${url}`)
+        })
+        await start(context)
+
+        const models = context.records().get('llama.cpp')!.models
+        const qwen = models.get('Qwen4-35B-A3B')!
+        expect(qwen).toMatchObject({
+            modelID: 'Qwen4-35B-A3B',
+            name: 'Qwen4 35B A3B',
+            limit: {context: 400000, output: 32000},
+            capabilities: {tools: true, input: ['text', 'image', 'video'], output: ['text']},
+            status: 'active',
+            enabled: true,
+            time: {released: 1796492239000},
+        })
+        expect(qwen).not.toHaveProperty('organizationOwner')
+        expect(models.get('Inkling 2 Mini')).toMatchObject({
+            limit: {context: 262144, output: 32000},
+            capabilities: {tools: true, input: ['text'], output: ['text']},
+            status: 'active',
+            enabled: true,
+            time: {released: 1796492239000},
+        })
+        expect(requests.filter(url => url.includes('/props?')).length).toBe(2)
+    })
+
+    it('skips props when generic tools and architecture are present', async () => {
+        inventory = [{
+            id: 'Qwen4-35B-A3B', object: 'model', created: 1796492239, owned_by: 'basalt',
+            meta: {n_ctx: 400000},
+            capabilities: {function_calling: true},
+            architecture: {input_modalities: ['text'], output_modalities: ['text']},
+        }]
+        const context = createContext(configured('http://configured:8080/v1'))
+        await start(context)
+
+        expect(requests.every(url => url === 'http://configured:8080/v1/models')).toBe(true)
+        expect(context.records().get('llama.cpp')!.models.get('Qwen4-35B-A3B')).toMatchObject({
+            limit: {context: 400000},
+            capabilities: {tools: true, input: ['text'], output: ['text']},
+        })
+    })
+
+    it('falls back when Basalt props are unavailable', async () => {
+        inventory = [{
+            id: 'Inkling 2 Mini', object: 'model', created: 1796492239, owned_by: 'basalt',
+            meta: {n_ctx: 262144},
+        }]
+        const context = createContext(configured('http://configured:8080/v1'))
+        vi.stubGlobal('fetch', async (url: string) => {
+            requests.push(url)
+            if (url === 'http://configured:8080/v1/models') return Response.json({data: inventory})
+            throw new Error('props unavailable')
+        })
+        await start(context)
+
+        expect(context.records().get('llama.cpp')!.models.get('Inkling 2 Mini')).toMatchObject({
+            limit: {context: 262144},
+            capabilities: {tools: true, input: ['text'], output: ['text']},
         })
     })
 

@@ -1,6 +1,7 @@
 // Core types for llama.cpp plugin
 export interface LlamaCppModelArchitecture {
     input_modalities?: string[]
+    output_modalities?: string[]
 }
 
 export interface LlamaCppModelCapabilities {
@@ -20,11 +21,25 @@ export interface LlamaCppModel {
     capabilities?: LlamaCppModelCapabilities
     supported_parameters?: string[]
     meta?: {
+        n_ctx?: number
         llamaswap?: {
             limit?: {
                 output?: number
             }
         }
+    }
+    props?: LlamaCppProps
+}
+
+// Per-model /props response from llama.cpp-compatible servers (Basalt).
+export interface LlamaCppProps {
+    model_alias?: string
+    chat_template_caps?: {
+        supports_tool_calls?: boolean
+    }
+    modalities?: {
+        vision?: boolean
+        video?: boolean
     }
 }
 

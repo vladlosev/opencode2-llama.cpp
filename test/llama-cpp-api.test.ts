@@ -2,9 +2,12 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {
     normalizeBaseURL,
     buildAPIURL,
+    buildPropsURL,
     checkLlamaCppHealth,
     discoverLlamaCppModels,
+    discoverLlamaCppProps,
     fetchLlamaCppModelsDirect,
+    fetchLlamaCppProps,
     autoDetectLlamaCpp,
 } from '../src/utils/llama-cpp-api'
 
@@ -55,6 +58,101 @@ describe('buildAPIURL', () => {
         expect(buildAPIURL('http://localhost:1234', '/v1/chat/completions')).toBe(
             'http://localhost:1234/v1/chat/completions'
         )
+    })
+})
+
+describe('buildPropsURL', () => {
+    it('builds an encoded per-model props URL', () => {
+        expect(buildPropsURL('http://localhost:1234', 'Inkling 2 Mini')).toBe(
+            'http://localhost:1234/props?model=Inkling%202%20Mini'
+        )
+    })
+
+    it('normalizes baseURL and encodes special characters', () => {
+        expect(buildPropsURL('http://localhost:1234/v1/', 'org/model+a')).toBe(
+            'http://localhost:1234/props?model=org%2Fmodel%2Ba'
+        )
+    })
+})
+
+describe('fetchLlamaCppProps', () => {
+    it('returns parsed props', async () => {
+        const payload = {
+            model_alias: 'Qwen4-35B-A3B',
+            chat_template_caps: {supports_tool_calls: true},
+            modalities: {vision: true, video: true},
+        }
+        mockFetch.mockResolvedValue({ok: true, json: async () => payload})
+
+        const result = await fetchLlamaCppProps('http://localhost:1234', 'Qwen4-35B-A3B')
+        expect(result).toEqual(payload)
+        expect(mockFetch).toHaveBeenCalledWith(
+            'http://localhost:1234/props?model=Qwen4-35B-A3B',
+            expect.objectContaining({method: 'GET'})
+        )
+    })
+
+    it('returns null on HTTP error', async () => {
+        mockFetch.mockResolvedValue({ok: false})
+        expect(await fetchLlamaCppProps('http://localhost:1234', 'model')).toBeNull()
+    })
+
+    it('returns null on fetch error', async () => {
+        mockFetch.mockRejectedValue(new Error('ECONNREFUSED'))
+        expect(await fetchLlamaCppProps('http://localhost:1234', 'model')).toBeNull()
+    })
+})
+
+describe('discoverLlamaCppProps', () => {
+    it('only fetches models that need props', async () => {
+        mockFetch.mockResolvedValue({
+            ok: true,
+            json: async () => ({model_alias: 'basalt-model', chat_template_caps: {supports_tool_calls: true}}),
+        })
+        const models = [
+            {
+                id: 'basalt-model', object: 'model', created: 1, owned_by: 'basalt',
+                meta: {n_ctx: 400000}, architecture: {input_modalities: ['text']},
+            },
+            {
+                id: 'configured-model', object: 'model', created: 1, owned_by: 'basalt',
+                capabilities: {function_calling: true}, architecture: {input_modalities: ['text']},
+            },
+            {id: 'local-model', object: 'model', created: 1, owned_by: 'local'},
+        ]
+
+        const result = await discoverLlamaCppProps('http://localhost:1234', models)
+        expect([...result.keys()]).toEqual(['basalt-model'])
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect(mockFetch).toHaveBeenCalledWith(
+            'http://localhost:1234/props?model=basalt-model',
+            expect.objectContaining({method: 'GET'})
+        )
+    })
+
+    it('ignores failed requests and alias mismatches', async () => {
+        mockFetch.mockImplementation(async (url: string) => {
+            if (url.includes('failed')) throw new Error('boom')
+            if (url.includes('mismatch')) {
+                return {ok: true, json: async () => ({model_alias: 'other'})}
+            }
+            return {ok: true, json: async () => ({model_alias: 'ok'})}
+        })
+        const models = ['failed', 'mismatch', 'ok'].map(id => ({
+            id, object: 'model', created: 1, owned_by: 'basalt',
+        }))
+
+        const result = await discoverLlamaCppProps('http://localhost:1234', models)
+        expect([...result.keys()]).toEqual(['ok'])
+        expect(result.get('ok')).toEqual({model_alias: 'ok'})
+    })
+
+    it('returns an empty map when no model needs props', async () => {
+        const result = await discoverLlamaCppProps('http://localhost:1234', [
+            {id: 'local', object: 'model', created: 1, owned_by: 'local'},
+        ])
+        expect(result.size).toBe(0)
+        expect(mockFetch).not.toHaveBeenCalled()
     })
 })
 
